@@ -16,7 +16,8 @@ data class FieldJob(
     val conditions: String,
     val completion: String,
     val syncState: String,
-    val remoteId: String?
+    val remoteId: String?,
+    val updatedAt: Long
 )
 
 data class CustomerRecord(
@@ -234,7 +235,8 @@ class JobStore(context: Context) :
         cursor.getString(7) ?: "",
         cursor.getString(8) ?: "",
         cursor.getString(9) ?: "",
-        if (cursor.isNull(10)) null else cursor.getString(10)
+        if (cursor.isNull(10)) null else cursor.getString(10),
+        cursor.getLong(11)
     )
 
     fun all(): List<FieldJob> {
@@ -242,7 +244,7 @@ class JobStore(context: Context) :
         readableDatabase.rawQuery(
             """
             SELECT id, customer, phone, address, invoice, requested,
-                   performed, conditions, completion, sync_state, remote_id
+                   performed, conditions, completion, sync_state, remote_id, updated_at
             FROM jobs ORDER BY updated_at DESC
             """.trimIndent(),
             null
@@ -268,6 +270,26 @@ class JobStore(context: Context) :
         val db = writableDatabase
         db.beginTransaction()
         try {
+            val existing = db.rawQuery(
+                "SELECT id, updated_at, sync_state FROM jobs WHERE remote_id = ?",
+                arrayOf(remoteId)
+            ).use { cursor ->
+                if (cursor.moveToFirst()) Triple(cursor.getLong(0), cursor.getLong(1), cursor.getString(2))
+                else null
+            }
+
+            // Never overwrite edits that have not reached the server yet.
+            if (existing != null && existing.third != "synced") {
+                db.setTransactionSuccessful()
+                return
+            }
+
+            // Ignore stale copies; apply newer cloud records to the matching local job.
+            if (existing != null && timestamp <= existing.second) {
+                db.setTransactionSuccessful()
+                return
+            }
+
             val customerId = findOrCreateCustomer(db, fields[0], fields[1], fields[2], timestamp)
             val values = ContentValues().apply {
                 put("customer_id", customerId)
@@ -283,7 +305,11 @@ class JobStore(context: Context) :
                 put("sync_state", "synced")
                 put("remote_id", remoteId)
             }
-            db.insertOrThrow("jobs", null, values)
+            if (existing == null) {
+                db.insertOrThrow("jobs", null, values)
+            } else {
+                db.update("jobs", values, "id = ?", arrayOf(existing.first.toString()))
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -336,7 +362,7 @@ class JobStore(context: Context) :
         readableDatabase.rawQuery(
             """
             SELECT id, customer, phone, address, invoice, requested,
-                   performed, conditions, completion, sync_state, remote_id
+                   performed, conditions, completion, sync_state, remote_id, updated_at
             FROM jobs
             WHERE customer_id = ?
             ORDER BY updated_at DESC

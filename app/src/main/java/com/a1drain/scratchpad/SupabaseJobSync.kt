@@ -35,7 +35,6 @@ class SupabaseJobSync {
                 .put("work_desc", "Requested:\n${job.requested}\n\nPerformed:\n${job.performed}")
                 .put("exist_notes", job.conditions)
                 .put("comp_notes", job.completion)
-                .put("created_at", Instant.ofEpochMilli(job.updatedAt).toString())
                 .put("updated_at", Instant.ofEpochMilli(job.updatedAt).toString())
 
             request(
@@ -58,7 +57,7 @@ class SupabaseJobSync {
         for (i in 0 until records.length()) {
             val item = records.getJSONObject(i)
             val remoteId = item.optString("id")
-            if (remoteId.isBlank() || store.findByRemoteId(remoteId) != null) continue
+            if (remoteId.isBlank()) continue
 
             val work = item.optString("work_desc")
             val requested = work.substringAfter("Requested:\n", "").substringBefore("\n\nPerformed:")
@@ -73,8 +72,10 @@ class SupabaseJobSync {
                 item.optString("exist_notes"),
                 item.optString("comp_notes")
             )
+            val existing = store.findByRemoteId(remoteId)
             store.importRemote(fields, remoteId, item.optString("updated_at"))
-            downloaded++
+            val refreshed = store.findByRemoteId(remoteId)
+            if (existing == null || (refreshed != null && refreshed.updatedAt > existing.updatedAt)) downloaded++
         }
         return SyncResult(uploaded, downloaded)
     }

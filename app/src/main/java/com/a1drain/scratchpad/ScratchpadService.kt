@@ -7,6 +7,7 @@ import android.content.Intent
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
+import android.content.pm.ServiceInfo
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -24,9 +25,36 @@ class ScratchpadService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        enterForeground()
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        showBubble()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
+        if (!android.provider.Settings.canDrawOverlays(this)) {
+            reportFailure("Overlay access is disabled. Enable Display over other apps in Android Settings.")
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        try {
+            enterForeground()
+            if (bubbleView == null) showBubble()
+            sendStatus(ACTION_STARTED)
+        } catch (e: Exception) {
+            reportFailure("Scratchpad could not create its floating window: " + (e.message ?: e.javaClass.simpleName))
+            stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun sendStatus(action: String, message: String? = null) {
+        val status = Intent(action).setPackage(packageName)
+        if (message != null) status.putExtra(EXTRA_ERROR, message)
+        sendBroadcast(status)
+    }
+
+    private fun reportFailure(message: String) {
+        sendStatus(ACTION_FAILED, message)
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     private fun enterForeground() {
@@ -48,7 +76,8 @@ class ScratchpadService : Service() {
             .setOngoing(true)
             .build()
 
-        startForeground(1, notification)
+        if (Build.VERSION.SDK_INT >= 34) startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        else startForeground(1, notification)
     }
 
     private fun showBubble() {
@@ -75,6 +104,8 @@ class ScratchpadService : Service() {
         var touchX = 0f
         var touchY = 0f
         var moved = false
+
+        button.setOnLongClickListener { stopSelf(); true }
 
         button.setOnTouchListener { _, event ->
             when (event.action) {
@@ -103,8 +134,8 @@ class ScratchpadService : Service() {
             }
         }
 
-        bubbleView = button
         windowManager.addView(button, params)
+        bubbleView = button
     }
 
     private fun openScratchpad() {
@@ -184,20 +215,34 @@ class ScratchpadService : Service() {
             gravity = Gravity.CENTER
         }
 
-        padView = container
         windowManager.addView(container, padParams)
+        padView = container
     }
 
     private fun closeScratchpad() {
-        padView?.let { windowManager.removeView(it) }
+        padView?.let { view ->
+            try { if (view.isAttachedToWindow) windowManager.removeView(view) } catch (_: Exception) { }
+        }
         padView = null
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         closeScratchpad()
-        bubbleView?.let { windowManager.removeView(it) }
+        bubbleView?.let { view ->
+            try { if (view.isAttachedToWindow) windowManager.removeView(view) } catch (_: Exception) { }
+        }
+        bubbleView = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_START = "com.a1drain.scratchpad.action.START"
+        const val ACTION_STOP = "com.a1drain.scratchpad.action.STOP"
+        const val ACTION_STARTED = "com.a1drain.scratchpad.action.STARTED"
+        const val ACTION_FAILED = "com.a1drain.scratchpad.action.FAILED"
+        const val EXTRA_ERROR = "com.a1drain.scratchpad.extra.ERROR"
+    }
 }

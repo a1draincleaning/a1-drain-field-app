@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import java.util.concurrent.Executors
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.*
@@ -15,6 +16,10 @@ import androidx.core.content.ContextCompat
 
 class MainActivity : AppCompatActivity() {
     private lateinit var db: JobStore
+    private lateinit var auth: AuthManager
+    private lateinit var cloudSync: SupabaseJobSync
+    private var session: AuthSession? = null
+    private val network = Executors.newSingleThreadExecutor()
     private var activeId: Long? = null
     private lateinit var page: LinearLayout
     private val inputs = mutableListOf<EditText>()
@@ -27,8 +32,86 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         db = JobStore(this)
+        auth = AuthManager(this)
+        cloudSync = SupabaseJobSync()
         askNotificationPermission()
-        dashboard()
+        showLoading()
+        network.execute {
+            val restored = auth.restoreSession()
+            runOnUiThread {
+                session = restored
+                if (restored == null) loginPage() else dashboard()
+            }
+        }
+    }
+
+    private fun showLoading() {
+        base("Checking sign-in")
+        page.addView(text("Connecting securely to A-1 account…"))
+    }
+
+    private fun loginPage(message: String = "") {
+        base("Employee Sign In")
+        if (message.isNotBlank()) page.addView(text(message))
+        val email = EditText(this).apply { hint = "Email address"; inputType = 33 }
+        val password = EditText(this).apply { hint = "Password"; inputType = 129 }
+        page.addView(email)
+        page.addView(password)
+        fun submit(create: Boolean) {
+            val address = email.text.toString().trim()
+            val secret = password.text.toString()
+            if (!android.util.Patterns.EMAIL_ADDRESS.matcher(address).matches() || secret.length < 8) {
+                Toast.makeText(this, "Enter a valid email and password (at least 8 characters).", Toast.LENGTH_LONG).show()
+                return
+            }
+            page.isEnabled = false
+            Toast.makeText(this, if (create) "Creating account…" else "Signing in…", Toast.LENGTH_SHORT).show()
+            network.execute {
+                try {
+                    val result = if (create) auth.signUp(address, secret) else auth.signIn(address, secret)
+                    runOnUiThread {
+                        page.isEnabled = true
+                        if (result == null) loginPage("Account created. Check your email for the confirmation link, then sign in.")
+                        else { session = result; dashboard() }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { page.isEnabled = true; loginPage(e.message ?: "Sign-in failed. Check your connection and credentials.") }
+                }
+            }
+        }
+        page.addView(button("Sign In") { submit(false) })
+        page.addView(button("Create Account") { submit(true) })
+        page.addView(text("Your account protects cloud job records. Jobs remain stored locally on this phone when offline."))
+    }
+
+    private fun syncJobs() {
+        val signedIn = session
+        if (signedIn == null) {
+            Toast.makeText(this, "Sign in before syncing jobs.", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "Syncing jobs...", Toast.LENGTH_SHORT).show()
+        network.execute {
+            try {
+                val result = cloudSync.sync(db, signedIn)
+                runOnUiThread {
+                    Toast.makeText(this, "Sync complete: " + result.uploaded + " uploaded, " + result.downloaded + " downloaded.", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, e.message ?: "Sync failed. Jobs remain saved on this phone.", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
+    private fun signOut() {
+        auth.clearSession()
+        session = null
+        loginPage("Signed out.")
+    }
+
+    override fun onDestroy() {
+        network.shutdown()
+        super.onDestroy()
     }
 
     private fun button(label: String, run: () -> Unit) =
@@ -60,13 +143,9 @@ class MainActivity : AppCompatActivity() {
         page.addView(button("Existing Jobs / Customer Search") { jobsPage() })
         page.addView(button("Customer History") { customersPage() })
         page.addView(button("Start Floating Scratchpad") { startPad() })
-        page.addView(button("Pending Sync") {
-            Toast.makeText(
-                this,
-                "Local records are stored on this phone. Cloud sync integration is pending.",
-                Toast.LENGTH_LONG
-            ).show()
-        })
+        page.addView(button("Sync Jobs Now") { syncJobs() })
+        page.addView(text("Signed in: " + session?.email.orEmpty()))
+        page.addView(button("Sign Out") { signOut() })
         page.addView(text(
             "A-1 Drain Cleaning · 206 29th St SW, Mason City, Iowa 50401 · 641-530-2728",
             12f

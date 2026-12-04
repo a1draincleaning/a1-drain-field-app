@@ -362,7 +362,7 @@ class JobStore(context: Context) :
         readableDatabase.rawQuery(
             """
             SELECT id, customer, phone, address, invoice, requested,
-                   performed, conditions, completion, sync_state, remote_id
+                   performed, conditions, completion, sync_state, remote_id, updated_at
             FROM jobs
             WHERE customer_id = ?
             ORDER BY updated_at DESC

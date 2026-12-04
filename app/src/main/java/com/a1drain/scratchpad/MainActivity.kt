@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 class MainActivity : AppCompatActivity() {
     private lateinit var db: JobStore
     private lateinit var auth: AuthManager
+    private lateinit var cloudSync: SupabaseJobSync
     private var session: AuthSession? = null
     private val network = Executors.newSingleThreadExecutor()
     private var activeId: Long? = null
@@ -32,6 +33,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         db = JobStore(this)
         auth = AuthManager(this)
+        cloudSync = SupabaseJobSync()
         askNotificationPermission()
         showLoading()
         network.execute {
@@ -82,6 +84,25 @@ class MainActivity : AppCompatActivity() {
         page.addView(text("Your account protects cloud job records. Jobs remain stored locally on this phone when offline."))
     }
 
+    private fun syncJobs() {
+        val signedIn = session
+        if (signedIn == null) {
+            Toast.makeText(this, "Sign in before syncing jobs.", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "Syncing jobs...", Toast.LENGTH_SHORT).show()
+        network.execute {
+            try {
+                val result = cloudSync.sync(db, signedIn)
+                runOnUiThread {
+                    Toast.makeText(this, "Sync complete: " + result.uploaded + " uploaded, " + result.downloaded + " downloaded.", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, e.message ?: "Sync failed. Jobs remain saved on this phone.", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
     private fun signOut() {
         auth.clearSession()
         session = null
@@ -122,9 +143,8 @@ class MainActivity : AppCompatActivity() {
         page.addView(button("Existing Jobs / Customer Search") { jobsPage() })
         page.addView(button("Customer History") { customersPage() })
         page.addView(button("Start Floating Scratchpad") { startPad() })
-        page.addView(button("Pending Sync") {
-            Toast.makeText(this, "Cloud job synchronization is the next implementation step.", Toast.LENGTH_LONG).show()
-        })
+        page.addView(button("Sync Jobs Now") { syncJobs() })
+        page.addView(text("Signed in: " + session?.email.orEmpty()))
         page.addView(button("Sign Out") { signOut() })
         page.addView(text(
             "A-1 Drain Cleaning · 206 29th St SW, Mason City, Iowa 50401 · 641-530-2728",

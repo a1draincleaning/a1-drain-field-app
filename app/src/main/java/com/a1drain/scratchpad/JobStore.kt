@@ -15,7 +15,8 @@ data class FieldJob(
     val performed: String,
     val conditions: String,
     val completion: String,
-    val syncState: String
+    val syncState: String,
+    val remoteId: String?
 )
 
 data class CustomerRecord(
@@ -28,7 +29,7 @@ data class CustomerRecord(
 )
 
 class JobStore(context: Context) :
-    SQLiteOpenHelper(context, "a1_field_jobs.db", null, 2) {
+    SQLiteOpenHelper(context, "a1_field_jobs.db", null, 3) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
@@ -63,7 +64,8 @@ class JobStore(context: Context) :
                 conditions TEXT NOT NULL DEFAULT '',
                 completion TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL,
-                sync_state TEXT NOT NULL DEFAULT 'pending'
+                sync_state TEXT NOT NULL DEFAULT 'pending',
+                remote_id TEXT
             )
             """.trimIndent()
         )
@@ -130,6 +132,10 @@ class JobStore(context: Context) :
             } finally {
                 db.endTransaction()
             }
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE jobs ADD COLUMN remote_id TEXT")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS jobs_remote_id_idx ON jobs(remote_id)")
         }
     }
 
@@ -201,6 +207,7 @@ class JobStore(context: Context) :
                 put("completion", v[7])
                 put("updated_at", now)
                 put("sync_state", "pending")
+                if (id != null) putNull("remote_id")
             }
 
             val result = if (id == null) {
@@ -227,7 +234,8 @@ class JobStore(context: Context) :
         cursor.getString(6) ?: "",
         cursor.getString(7) ?: "",
         cursor.getString(8) ?: "",
-        cursor.getString(9) ?: ""
+        cursor.getString(9) ?: "",
+        if (cursor.isNull(10)) null else cursor.getString(10)
     )
 
     fun all(): List<FieldJob> {
@@ -235,7 +243,7 @@ class JobStore(context: Context) :
         readableDatabase.rawQuery(
             """
             SELECT id, customer, phone, address, invoice, requested,
-                   performed, conditions, completion, sync_state
+                   performed, conditions, completion, sync_state, remote_id
             FROM jobs ORDER BY updated_at DESC
             """.trimIndent(),
             null
@@ -244,6 +252,19 @@ class JobStore(context: Context) :
         }
         return out
     }
+
+    fun pendingForSync(): List<FieldJob> = all().filter { it.syncState != "synced" }
+
+    fun markSynced(localId: Long, remoteId: String) {
+        val values = ContentValues().apply {
+            put("remote_id", remoteId)
+            put("sync_state", "synced")
+        }
+        writableDatabase.update("jobs", values, "id = ?", arrayOf(localId.toString()))
+    }
+
+    fun findByRemoteId(remoteId: String): FieldJob? =
+        all().firstOrNull { it.remoteId == remoteId }
 
     fun find(id: Long): FieldJob? =
         all().firstOrNull { it.id == id }

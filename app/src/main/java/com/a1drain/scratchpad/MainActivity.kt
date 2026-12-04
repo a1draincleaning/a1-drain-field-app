@@ -1,4 +1,5 @@
 package com.a1drain.scratchpad
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,18 +12,278 @@ import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-class MainActivity:AppCompatActivity(){
- private lateinit var db:JobStore
- private var activeId:Long?=null
- private lateinit var page:LinearLayout
- private val inputs=mutableListOf<EditText>()
- private val labels=listOf("Customer name","Customer phone","Service address","Invoice / job number","Work requested","Work performed","Existing conditions","Completion notes")
- override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);db=JobStore(this);askNotificationPermission();dashboard()}
- private fun button(label:String,run:()->Unit)=Button(this).apply{text=label;setOnClickListener{run()}}
- private fun base(title:String){page=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(24,28,24,24)};page.addView(TextView(this).apply{text="A-1 DRAIN CLEANING";textSize=23f});page.addView(TextView(this).apply{text=title;textSize=18f});setContentView(ScrollView(this).apply{addView(page)})}
- private fun dashboard(){base("Field App · Offline-ready");page.addView(button("New Job"){jobForm(null)});page.addView(button("Existing Jobs / Customer Search"){jobsPage()});page.addView(button("Start Floating Scratchpad"){startPad()});page.addView(button("Pending Sync"){Toast.makeText(this,"Local records are stored on this phone. Cloud sync integration is pending.",Toast.LENGTH_LONG).show()});page.addView(TextView(this).apply{text="A-1 Drain Cleaning · 206 29th St SW, Mason City, Iowa 50401 · 641-530-2728";textSize=12f})}
- private fun jobForm(job:FieldJob?){activeId=job?.id;base(if(job==null)"New Job" else "Edit Job #"+job.id);inputs.clear();val old=job?.let{listOf(it.customer,it.phone,it.address,it.invoice,it.requested,it.performed,it.conditions,it.completion)}?:List(8){""};labels.forEachIndexed{index,label->page.addView(TextView(this).apply{text=label});val input=EditText(this).apply{hint=label;setText(old[index]);if(index>=4){minLines=3;gravity=Gravity.TOP}};inputs.add(input);page.addView(input)};page.addView(button("Save Job on This Phone"){val v=inputs.map{it.text.toString().trim()}.toTypedArray();if(v[0].isBlank()||v[2].isBlank())Toast.makeText(this,"Customer name and service address are required.",Toast.LENGTH_SHORT).show() else {db.save(activeId,v);Toast.makeText(this,"Saved locally. No internet required.",Toast.LENGTH_SHORT).show();dashboard()}});page.addView(button("Cancel"){dashboard()})}
- private fun jobsPage(){base("Existing Jobs");val search=EditText(this).apply{hint="Search customer, phone, address or job number"};page.addView(search);val rows=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL};page.addView(rows);fun render(q:String){rows.removeAllViews();db.all().filter{listOf(it.customer,it.phone,it.address,it.invoice).any{s->s.contains(q,true)}}.forEach{j->rows.addView(button(j.customer+" · "+j.address+"\nJob #"+(j.invoice.ifBlank{j.id.toString()})+" · "+j.syncState){jobForm(db.find(j.id))})}};search.addTextChangedListener(object:android.text.TextWatcher{override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int)=Unit;override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int)=render(s?.toString().orEmpty());override fun afterTextChanged(s:android.text.Editable?)=Unit});render("");page.addView(button("Dashboard"){dashboard()})}
- private fun startPad(){if(!Settings.canDrawOverlays(this)){startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,Uri.parse("package:"+packageName)));return};ContextCompat.startForegroundService(this,Intent(this,ScratchpadService::class.java));Toast.makeText(this,"Floating scratchpad is running.",Toast.LENGTH_SHORT).show()}
- private fun askNotificationPermission(){if(Build.VERSION.SDK_INT>=33&&ContextCompat.checkSelfPermission(this,Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)ActivityCompat.requestPermissions(this,arrayOf(Manifest.permission.POST_NOTIFICATIONS),1001)}
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var db: JobStore
+    private var activeId: Long? = null
+    private lateinit var page: LinearLayout
+    private val inputs = mutableListOf<EditText>()
+    private val labels = listOf(
+        "Customer name", "Customer phone", "Service address",
+        "Invoice / job number", "Work requested", "Work performed",
+        "Existing conditions", "Completion notes"
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        db = JobStore(this)
+        askNotificationPermission()
+        dashboard()
+    }
+
+    private fun button(label: String, run: () -> Unit) =
+        Button(this).apply {
+            text = label
+            setOnClickListener { run() }
+        }
+
+    private fun text(value: String, size: Float = 16f) =
+        TextView(this).apply {
+            text = value
+            textSize = size
+            setPadding(4, 8, 4, 8)
+        }
+
+    private fun base(title: String) {
+        page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 28, 24, 24)
+        }
+        page.addView(text("A-1 DRAIN CLEANING", 23f))
+        page.addView(text(title, 20f))
+        setContentView(ScrollView(this).apply { addView(page) })
+    }
+
+    private fun dashboard() {
+        base("Field App · Offline-ready")
+        page.addView(button("New Job") { jobForm(null) })
+        page.addView(button("Existing Jobs / Customer Search") { jobsPage() })
+        page.addView(button("Customer History") { customersPage() })
+        page.addView(button("Start Floating Scratchpad") { startPad() })
+        page.addView(button("Pending Sync") {
+            Toast.makeText(
+                this,
+                "Local records are stored on this phone. Cloud sync integration is pending.",
+                Toast.LENGTH_LONG
+            ).show()
+        })
+        page.addView(text(
+            "A-1 Drain Cleaning · 206 29th St SW, Mason City, Iowa 50401 · 641-530-2728",
+            12f
+        ))
+    }
+
+    private fun jobForm(job: FieldJob?) {
+        activeId = job?.id
+        base(if (job == null) "New Job" else "Edit Job #${job.id}")
+        inputs.clear()
+
+        val old = job?.let {
+            listOf(
+                it.customer, it.phone, it.address, it.invoice,
+                it.requested, it.performed, it.conditions, it.completion
+            )
+        } ?: List(8) { "" }
+
+        labels.forEachIndexed { index, label ->
+            page.addView(text(label))
+            val input = EditText(this).apply {
+                hint = label
+                setText(old[index])
+                if (index >= 4) {
+                    minLines = 3
+                    gravity = Gravity.TOP
+                }
+            }
+            inputs.add(input)
+            page.addView(input)
+        }
+
+        page.addView(button("Save Job on This Phone") {
+            val values = inputs.map { it.text.toString().trim() }.toTypedArray()
+            if (values[0].isBlank() || values[2].isBlank()) {
+                Toast.makeText(
+                    this,
+                    "Customer name and service address are required.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                try {
+                    db.save(activeId, values)
+                    Toast.makeText(
+                        this,
+                        "Saved locally. No internet required.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    dashboard()
+                } catch (e: Exception) {
+                    Toast.makeText(
+                        this,
+                        "Save failed: ${e.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        })
+        page.addView(button("Cancel") { dashboard() })
+    }
+
+    private fun jobsPage() {
+        base("Existing Jobs")
+        val search = EditText(this).apply {
+            hint = "Search customer, phone, address or job number"
+        }
+        page.addView(search)
+
+        val rows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        page.addView(rows)
+
+        fun render(query: String) {
+            rows.removeAllViews()
+            db.all().filter {
+                listOf(it.customer, it.phone, it.address, it.invoice)
+                    .any { value -> value.contains(query, true) }
+            }.forEach { job ->
+                rows.addView(button(
+                    "${job.customer} · ${job.address}\n" +
+                    "Job #${job.invoice.ifBlank { job.id.toString() }} · ${job.syncState}"
+                ) {
+                    jobForm(db.find(job.id))
+                })
+            }
+        }
+
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                render(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+
+        render("")
+        page.addView(button("Dashboard") { dashboard() })
+    }
+
+    private fun customersPage() {
+        base("Customer History")
+
+        val search = EditText(this).apply {
+            hint = "Search customer name, phone or address"
+        }
+        page.addView(search)
+
+        val rows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        page.addView(rows)
+
+        fun render(query: String) {
+            rows.removeAllViews()
+
+            db.allCustomers().filter { customer ->
+                listOf(customer.name, customer.phone, customer.address)
+                    .any { it.contains(query, true) }
+            }.forEach { customer ->
+                rows.addView(button(
+                    "${customer.name}\n" +
+                    "${customer.phone.ifBlank { "No phone recorded" }}\n" +
+                    "${customer.address}\n" +
+                    "Previous jobs: ${customer.jobCount}"
+                ) {
+                    customerDetail(customer.id)
+                })
+            }
+
+            if (rows.childCount == 0) {
+                rows.addView(text("No matching customer records."))
+            }
+        }
+
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                render(s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+        })
+
+        render("")
+        page.addView(button("Dashboard") { dashboard() })
+    }
+
+    private fun customerDetail(customerId: Long) {
+        val customer = db.allCustomers().firstOrNull { it.id == customerId }
+        if (customer == null) {
+            customersPage()
+            return
+        }
+
+        base("Customer Record")
+        page.addView(text(customer.name, 21f))
+        page.addView(text("Phone: ${customer.phone.ifBlank { "Not recorded" }}"))
+        page.addView(text("Address: ${customer.address.ifBlank { "Not recorded" }}"))
+        page.addView(text("Total jobs: ${customer.jobCount}"))
+        page.addView(text("Job History", 18f))
+
+        val jobs = db.jobsForCustomer(customerId)
+        if (jobs.isEmpty()) {
+            page.addView(text("No jobs recorded for this customer yet."))
+        } else {
+            jobs.forEach { job ->
+                page.addView(button(
+                    "Job #${job.invoice.ifBlank { job.id.toString() }}\n" +
+                    "${job.address}\n" +
+                    "Requested: ${job.requested.ifBlank { "Not recorded" }}\n" +
+                    "Completed: ${job.completion.ifBlank { "Not recorded" }}\n" +
+                    "Status: ${job.syncState}"
+                ) {
+                    jobForm(db.find(job.id))
+                })
+            }
+        }
+
+        page.addView(button("Back to Customers") { customersPage() })
+        page.addView(button("Dashboard") { dashboard() })
+    }
+
+    private fun startPad() {
+        if (!Settings.canDrawOverlays(this)) {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            return
+        }
+
+        ContextCompat.startForegroundService(
+            this,
+            Intent(this, ScratchpadService::class.java)
+        )
+        Toast.makeText(
+            this,
+            "Floating scratchpad is running.",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun askNotificationPermission() {
+        if (
+            Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                1001
+            )
+        }
+    }
 }

@@ -207,7 +207,6 @@ class JobStore(context: Context) :
                 put("completion", v[7])
                 put("updated_at", now)
                 put("sync_state", "pending")
-                if (id != null) putNull("remote_id")
             }
 
             val result = if (id == null) {
@@ -254,6 +253,42 @@ class JobStore(context: Context) :
     }
 
     fun pendingForSync(): List<FieldJob> = all().filter { it.syncState != "synced" }
+
+    fun setRemoteId(localId: Long, remoteId: String) {
+        val values = ContentValues().apply { put("remote_id", remoteId) }
+        writableDatabase.update("jobs", values, "id = ?", arrayOf(localId.toString()))
+    }
+
+    fun importRemote(fields: Array<String>, remoteId: String, updatedAt: String) {
+        val timestamp = try {
+            java.time.Instant.parse(updatedAt).toEpochMilli()
+        } catch (_: Exception) {
+            System.currentTimeMillis()
+        }
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val customerId = findOrCreateCustomer(db, fields[0], fields[1], fields[2], timestamp)
+            val values = ContentValues().apply {
+                put("customer_id", customerId)
+                put("customer", fields[0])
+                put("phone", fields[1])
+                put("address", fields[2])
+                put("invoice", fields[3])
+                put("requested", fields[4])
+                put("performed", fields[5])
+                put("conditions", fields[6])
+                put("completion", fields[7])
+                put("updated_at", timestamp)
+                put("sync_state", "synced")
+                put("remote_id", remoteId)
+            }
+            db.insertOrThrow("jobs", null, values)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     fun markSynced(localId: Long, remoteId: String) {
         val values = ContentValues().apply {

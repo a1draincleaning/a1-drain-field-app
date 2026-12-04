@@ -35,8 +35,8 @@ class SupabaseJobSync {
                 .put("work_desc", "Requested:\n${job.requested}\n\nPerformed:\n${job.performed}")
                 .put("exist_notes", job.conditions)
                 .put("comp_notes", job.completion)
-                .put("created_at", Instant.now().toString())
-                .put("updated_at", Instant.now().toString())
+                .put("created_at", Instant.ofEpochMilli(job.updatedAt).toString())
+                .put("updated_at", Instant.ofEpochMilli(job.updatedAt).toString())
 
             request(
                 "/rest/v1/jobs?on_conflict=id",

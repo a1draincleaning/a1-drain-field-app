@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import java.util.concurrent.Executors
 import android.provider.Settings
 import android.view.Gravity
@@ -20,6 +23,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cloudSync: SupabaseJobSync
     private var session: AuthSession? = null
     private val network = Executors.newSingleThreadExecutor()
+    private var waitingForOverlaySettings = false
+    private val overlayStatusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ScratchpadService.ACTION_STARTED ->
+                    Toast.makeText(this@MainActivity, "Floating scratchpad is running.", Toast.LENGTH_SHORT).show()
+                ScratchpadService.ACTION_FAILED ->
+                    Toast.makeText(this@MainActivity,
+                        intent.getStringExtra(ScratchpadService.EXTRA_ERROR) ?: "Scratchpad failed to start.",
+                        Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    private var overlayReceiverRegistered = false
     private var activeId: Long? = null
     private lateinit var page: LinearLayout
     private val inputs = mutableListOf<EditText>()
@@ -35,6 +52,16 @@ class MainActivity : AppCompatActivity() {
         auth = AuthManager(this)
         cloudSync = SupabaseJobSync()
         askNotificationPermission()
+        val filter = IntentFilter().apply {
+            addAction(ScratchpadService.ACTION_STARTED)
+            addAction(ScratchpadService.ACTION_FAILED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(overlayStatusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else {
+            @Suppress("DEPRECATION")
+            registerReceiver(overlayStatusReceiver, filter)
+        }
+        overlayReceiverRegistered = true
         showLoading()
         network.execute {
             val restored = auth.restoreSession()
@@ -109,7 +136,19 @@ class MainActivity : AppCompatActivity() {
         loginPage("Signed out.")
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (waitingForOverlaySettings) {
+            waitingForOverlaySettings = false
+            if (Settings.canDrawOverlays(this)) launchScratchpadService()
+            else Toast.makeText(this,
+                "Overlay access is still disabled. Allow A-1 Drain Cleaning Field App to display over other apps, then try again.",
+                Toast.LENGTH_LONG).show()
+        }
+    }
+
     override fun onDestroy() {
+        if (overlayReceiverRegistered) unregisterReceiver(overlayStatusReceiver)
         network.shutdown()
         super.onDestroy()
     }
@@ -330,24 +369,34 @@ class MainActivity : AppCompatActivity() {
 
     private fun startPad() {
         if (!Settings.canDrawOverlays(this)) {
-            startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-            )
+            waitingForOverlaySettings = true
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            } catch (_: Exception) {
+                try { startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)) }
+                catch (e: Exception) {
+                    waitingForOverlaySettings = false
+                    Toast.makeText(this, "Could not open overlay settings: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
             return
         }
+        launchScratchpadService()
+    }
 
-        ContextCompat.startForegroundService(
-            this,
-            Intent(this, ScratchpadService::class.java)
-        )
-        Toast.makeText(
-            this,
-            "Floating scratchpad is running.",
-            Toast.LENGTH_SHORT
-        ).show()
+    private fun launchScratchpadService() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Overlay access is required to start the scratchpad.", Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            ContextCompat.startForegroundService(this,
+                Intent(this, ScratchpadService::class.java).setAction(ScratchpadService.ACTION_START))
+        } catch (e: Exception) {
+            Toast.makeText(this,
+                "Android could not start the scratchpad service: ${e.message ?: e.javaClass.simpleName}",
+                Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun askNotificationPermission() {

@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.TextView
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -52,17 +53,24 @@ class ScratchpadService : Service() {
     }
 
     private fun showBubble() {
-        val button = Button(this).apply {
+        val bubble = TextView(this).apply {
             text = "Jot"
-            setBackgroundColor(0xFF1E88E5.toInt())
+            textSize = 16f
+            gravity = Gravity.CENTER
             setTextColor(0xFFFFFFFF.toInt())
+            setBackgroundColor(0xFF1E88E5.toInt())
+            setPadding(24, 14, 24, 14)
+            isClickable = false
+            isFocusable = false
         }
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -74,37 +82,58 @@ class ScratchpadService : Service() {
         var initialY = 0
         var touchX = 0f
         var touchY = 0f
-        var moved = false
+        var dragging = false
+        val threshold = 12 * resources.displayMetrics.density
 
-        button.setOnTouchListener { _, event ->
-            when (event.action) {
+        bubble.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
                     initialY = params.y
                     touchX = event.rawX
                     touchY = event.rawY
-                    moved = false
+                    dragging = false
                     true
                 }
+
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - touchX).toInt()
-                    val dy = (event.rawY - touchY).toInt()
-                    if (abs(dx) > 8 || abs(dy) > 8) moved = true
-                    params.x = initialX + dx
-                    params.y = initialY + dy
-                    windowManager.updateViewLayout(button, params)
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+
+                    if (!dragging &&
+                        (abs(dx) > threshold || abs(dy) > threshold)
+                    ) {
+                        dragging = true
+                    }
+
+                    if (dragging) {
+                        val metrics = resources.displayMetrics
+                        val maxX = (metrics.widthPixels - bubble.width).coerceAtLeast(0)
+                        val maxY = (metrics.heightPixels - bubble.height).coerceAtLeast(0)
+
+                        params.x = (initialX + dx.toInt()).coerceIn(0, maxX)
+                        params.y = (initialY + dy.toInt()).coerceIn(0, maxY)
+                        windowManager.updateViewLayout(bubble, params)
+                    }
                     true
                 }
+
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) openScratchpad()
+                    if (!dragging) openScratchpad()
                     true
                 }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    true
+                }
+
                 else -> false
             }
         }
 
-        bubbleView = button
-        windowManager.addView(button, params)
+        bubbleView = bubble
+        windowManager.addView(bubble, params)
     }
 
     private fun openScratchpad() {
